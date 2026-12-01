@@ -22,18 +22,53 @@ export function normalizeCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
 }
 
-function peerOptions(): PeerOptions {
+/*
+ * 학교·회사 와이파이는 기기끼리 직접 연결을 막는 경우가 많다.
+ * 그럴 때는 중계(TURN) 서버를 거쳐 연결한다. Metered의 Open Relay가 공개한 고정 비밀키로
+ * 표준 TURN REST 방식(사용자명 = 만료시각:이름, 비밀번호 = HMAC-SHA1)의 임시 계정을 브라우저에서 만든다.
+ * 443 포트 TCP/TLS도 열어 두어 웹만 허용하는 네트워크도 통과할 수 있게 한다.
+ */
+const RELAY_HOST = 'staticauth.openrelay.metered.ca';
+const RELAY_SECRET = 'openrelayprojectsecret';
+
+async function relayServers(): Promise<RTCIceServer[]> {
+  try {
+    const username = `${Math.floor(Date.now() / 1000) + 24 * 3600}:game1`;
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(RELAY_SECRET), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'],
+    );
+    const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(username));
+    const credential = btoa(String.fromCharCode(...new Uint8Array(sig)));
+    return [{
+      urls: [
+        `turn:${RELAY_HOST}:80`,
+        `turn:${RELAY_HOST}:80?transport=tcp`,
+        `turn:${RELAY_HOST}:443`,
+        `turns:${RELAY_HOST}:443?transport=tcp`,
+      ],
+      username,
+      credential,
+    }];
+  } catch {
+    return [];
+  }
+}
+
+async function peerOptions(): Promise<PeerOptions> {
   const opts: PeerOptions = {
     debug: 1,
     config: {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun.cloudflare.com:3478' },
+        ...(await relayServers()),
       ],
     },
   };
   // 개발/테스트용: ?peerHost=localhost&peerPort=9000 으로 직접 띄운 서버를 쓸 수 있다.
   const q = new URLSearchParams(location.search);
+  // 진단용: ?relay=1 이면 직접 연결 없이 중계 서버로만 연결한다.
+  if (q.get('relay') === '1' && opts.config) opts.config.iceTransportPolicy = 'relay';
   const host = q.get('peerHost');
   if (host) {
     opts.host = host;
@@ -111,21 +146,44 @@ export interface HostHandle {
   cancel(): void;
 }
 
+const BLOCKED_TEXT =
+  '연결이 맞춰지지 않아요. 학교·회사 와이파이가 막고 있을 수 있어요. 휴대폰 핫스팟으로 바꿔서 다시 해보세요.';
+const CONNECT_TIMEOUT_MS = 25000;
+
+/** ICE 상태를 사람이 읽을 단계로 */
+function watchIce(conn: DataConnection, onStage: (text: string) => void): void {
+  conn.on('iceStateChanged', (s) => {
+    if (s === 'checking') onStage('기기끼리 연결을 맞추는 중… (막히면 중계 서버로 다시 시도해요)');
+    if (s === 'connected' || s === 'completed') onStage('연결됐어요. 곧 시작해요!');
+  });
+}
+
 /** 방을 만들고 상대를 기다린다. */
-export function hostRoom(onReady: (code: string) => void): HostHandle {
+export function hostRoom(onReady: (code: string) => void, onStage: (text: string) => void): HostHandle {
   const code = newRoomCode();
-  const peer = new Peer(ID_PREFIX + code, peerOptions());
+  let peer: Peer | null = null;
   let cancelled = false;
   const guest = new Promise<Connection>((resolve, reject) => {
-    peer.on('open', () => onReady(code));
-    peer.on('error', (e) => reject(new Error(errorText(e.type))));
-    peer.on('connection', (conn) => {
-      conn.on('open', () => {
-        if (cancelled) return;
-        // 한 방에는 한 명만
-        peer.off('connection');
-        peer.on('connection', (extra) => extra.on('open', () => extra.close()));
-        resolve(wrap(peer, conn));
+    void peerOptions().then((opts) => {
+      if (cancelled) return;
+      const p = new Peer(ID_PREFIX + code, opts);
+      peer = p;
+      p.on('open', () => onReady(code));
+      p.on('error', (e) => reject(new Error(errorText(e.type))));
+      p.on('connection', (conn) => {
+        onStage('친구가 들어오고 있어요…');
+        watchIce(conn, onStage);
+        const timer = setTimeout(() => {
+          if (!conn.open) reject(new Error(BLOCKED_TEXT));
+        }, CONNECT_TIMEOUT_MS);
+        conn.on('open', () => {
+          clearTimeout(timer);
+          if (cancelled) return;
+          // 한 방에는 한 명만
+          p.off('connection');
+          p.on('connection', (extra) => extra.on('open', () => extra.close()));
+          resolve(wrap(p, conn));
+        });
       });
     });
   });
@@ -134,27 +192,54 @@ export function hostRoom(onReady: (code: string) => void): HostHandle {
     guest,
     cancel: () => {
       cancelled = true;
-      peer.destroy();
+      peer?.destroy();
     },
   };
 }
 
 /** 코드로 방에 들어간다. */
-export function joinRoom(code: string): { conn: Promise<Connection>; cancel(): void } {
-  const peer = new Peer(peerOptions());
+export function joinRoom(
+  code: string,
+  onStage: (text: string) => void,
+): { conn: Promise<Connection>; cancel(): void } {
+  let peer: Peer | null = null;
+  let cancelled = false;
   const conn = new Promise<Connection>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('연결 시간이 초과됐어요. 다시 시도해 주세요.')), 20000);
-    peer.on('error', (e) => {
-      clearTimeout(timer);
-      reject(new Error(errorText(e.type)));
-    });
-    peer.on('open', () => {
-      const c = peer.connect(ID_PREFIX + code, { reliable: true, serialization: 'json' });
-      c.on('open', () => {
+    let stage = 'server';
+    const timer = setTimeout(() => {
+      reject(new Error(stage === 'server'
+        ? '연결 서버에 닿지 않아요. 인터넷 연결을 확인하거나 잠시 뒤 다시 해보세요.'
+        : BLOCKED_TEXT));
+    }, CONNECT_TIMEOUT_MS);
+    onStage('연결 서버에 접속하는 중…');
+    void peerOptions().then((opts) => {
+      if (cancelled) return;
+      const p = new Peer(opts);
+      peer = p;
+      p.on('error', (e) => {
         clearTimeout(timer);
-        resolve(wrap(peer, c));
+        reject(new Error(errorText(e.type)));
+      });
+      p.on('open', () => {
+        stage = 'room';
+        onStage(`${code} 방을 찾는 중…`);
+        const c = p.connect(ID_PREFIX + code, { reliable: true, serialization: 'json' });
+        watchIce(c, (t) => {
+          stage = 'ice';
+          onStage(t);
+        });
+        c.on('open', () => {
+          clearTimeout(timer);
+          resolve(wrap(p, c));
+        });
       });
     });
   });
-  return { conn, cancel: () => peer.destroy() };
+  return {
+    conn,
+    cancel: () => {
+      cancelled = true;
+      peer?.destroy();
+    },
+  };
 }
