@@ -1,0 +1,12 @@
+# 온라인 대전 중계 서버 (Cloudflare Workers + Durable Objects, 무료 플랜으로 동작)
+name = "game1-relay"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

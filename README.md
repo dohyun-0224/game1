@@ -38,6 +38,18 @@
 - 일부 회사/학교 네트워크처럼 직접 연결을 막는 환경에서는 연결이 안 될 수 있다 (중계 서버가 필요).
 - 로컬 테스트: `npx peerjs --port 9000 --host 127.0.0.1` 로 연결 서버를 띄우고 `?peerHost=127.0.0.1&peerPort=9000` 을 붙여 연다.
 
+## 중계 서버 (학교·회사 와이파이용)
+
+학교 와이파이처럼 기기끼리 직접 연결을 막는 곳에서는 `relay/` 폴더의 중계 서버를 거쳐 연결한다. 일반 웹 연결(웹소켓)만 쓰므로 웹이 되는 곳이면 통한다. Cloudflare Workers 무료 플랜으로 돌아간다.
+
+**배포 (처음 한 번):**
+1. https://dash.cloudflare.com/sign-up 에서 무료 가입
+2. Workers & Pages → Create → **Import a repository** → GitHub 연결 → `game1` 선택
+3. 설정에서 **Root directory(Path)** 를 `relay` 로, Deploy command는 `npx wrangler deploy` 그대로 두고 배포
+4. 나온 주소(`https://game1-relay.<이름>.workers.dev`)를 `src/net/relay.ts`의 `DEFAULT_RELAY_URL`에 `wss://...` 로 넣는다
+
+주소가 비어 있으면 예전처럼 기기끼리 직접 연결(PeerJS)을 쓴다. 로컬 테스트: `cd relay && npm install && npx wrangler dev --ip 127.0.0.1` 후 게임 주소에 `?relayUrl=ws://127.0.0.1:8787` 을 붙인다.
+
 ## 개발
 
 ```bash
