@@ -165,6 +165,12 @@ export class Renderer {
   private trails: TrailPt[][] = [[], []];
   private prevY = [0, 0];
   showBoxes = false;
+  /** 온라인 대전에서 내 캐릭터 번호 */
+  youIndex: 0 | 1 | null = null;
+  /** 오른쪽 아래에 보여줄 연결 정보 */
+  netInfo = '';
+  /** 화면 가운데에 크게 보여줄 알림 (연결 끊김 등) */
+  notice = '';
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -235,6 +241,43 @@ export class Renderer {
     this.drawHud(g);
     this.drawBanner(g);
     this.drawFade(g);
+    this.drawNet(g);
+  }
+
+  private drawNet(g: Game): void {
+    const c = this.ctx;
+    if (this.youIndex !== null) {
+      const p = g.players[this.youIndex];
+      const x = p.x / FX;
+      const y = GROUND - p.y / FX - (p.crouching ? 125 : 178);
+      c.save();
+      c.fillStyle = PLAYER_COLORS[this.youIndex];
+      c.font = 'bold 13px system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.fillText('나', x, y);
+      c.beginPath();
+      c.moveTo(x - 5, y + 4);
+      c.lineTo(x + 5, y + 4);
+      c.lineTo(x, y + 10);
+      c.fill();
+      c.restore();
+    }
+    if (this.netInfo) {
+      c.fillStyle = 'rgba(255,255,255,0.45)';
+      c.font = '12px ui-monospace, monospace';
+      c.textAlign = 'right';
+      c.fillText(this.netInfo, VIEW_W - 12, VIEW_H - 10);
+      c.textAlign = 'left';
+    }
+    if (this.notice) {
+      c.fillStyle = 'rgba(0,0,0,0.7)';
+      c.fillRect(0, VIEW_H / 2 - 50, VIEW_W, 100);
+      c.fillStyle = '#fff';
+      c.font = 'bold 26px system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.fillText(this.notice, VIEW_W / 2, VIEW_H / 2 + 9);
+      c.textAlign = 'left';
+    }
   }
 
   private drawFade(g: Game): void {

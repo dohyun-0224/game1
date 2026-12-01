@@ -16,6 +16,8 @@ export class Sound {
   private noise: AudioBuffer | null = null;
   private prev: PrevPlayer[] = [];
   private lastFrame = -1;
+  /** 이미 소리를 낸 이펙트. 온라인에서 되감기로 다시 계산해도 두 번 울리지 않게 한다 */
+  private played = new Map<string, number>();
   muted = false;
 
   constructor() {
@@ -62,11 +64,16 @@ export class Sound {
     this.lastFrame = g.frame;
 
     for (const e of g.effects) {
-      if (e.frame !== g.frame) continue;
+      if (g.frame - e.frame > 6) continue;
+      const key = `${e.frame}:${e.kind}:${e.x}:${e.y}`;
+      if (this.played.has(key)) continue;
+      this.played.set(key, e.frame);
       if (e.kind === 'hit') this.hit(e.strength);
       else if (e.kind === 'block') this.block(e.strength);
       else this.ko();
     }
+
+    for (const [k, f] of this.played) if (g.frame - f > 60 || f > g.frame + 60) this.played.delete(k);
 
     g.players.forEach((p, i) => {
       const prev = this.prev[i];

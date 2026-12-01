@@ -9,8 +9,18 @@
         font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
       #wrap { position: fixed; inset: 0; display: grid; place-items: center; }
       canvas { display: block; }
-      #menu, #moves { position: fixed; inset: 0; display: flex; background: rgba(0,0,0,0.88); overflow-y: auto; }
-      #menu[hidden], #moves[hidden], button[hidden] { display: none; }
+      #menu, #moves, #online { position: fixed; inset: 0; display: flex; background: rgba(0,0,0,0.88); overflow-y: auto; }
+      #menu[hidden], #moves[hidden], #online[hidden], button[hidden], div[hidden] { display: none; }
+      .join { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+      .join input { flex: 1; min-width: 0; padding: 11px; font-size: 22px; letter-spacing: 6px; text-align: center; text-transform: uppercase;
+        color: #fff; background: #000; border: 1px solid #444; border-radius: 10px; font-family: ui-monospace, monospace; }
+      .join input:focus { outline: none; border-color: #3ad6ff; }
+      .join button { width: auto; margin: 0; padding: 13px 22px; }
+      .label { color: #999; font-size: 14px; }
+      #online-code { font-family: ui-monospace, monospace; font-size: 56px; font-weight: 800; letter-spacing: 10px; color: #3ad6ff;
+        text-shadow: 0 0 18px rgba(58,214,255,0.6); margin: 4px 0 8px; }
+      #online-status { min-height: 1.4em; color: #ccc; }
+      #online-status.error { color: #ff6b8b; }
       .row { display: flex; gap: 10px; }
       button.small { padding: 10px; font-size: 15px; }
       button.primary { border-color: #3ad6ff; }
@@ -44,7 +54,9 @@
         <p class="sub">친구와 붙는 가벼운 격투게임</p>
         <button id="resume" class="primary" hidden>계속하기<small>Esc</small></button>
         <button data-mode="practice">1. 혼자 연습<small>가만히 서 있는 허수아비를 상대로 기술 익히기</small></button>
-        <button data-mode="local">2. 한 키보드로 2인 대전<small>온라인 대전 전, 테스트용</small></button>
+        <button data-mode="local">2. 한 키보드로 2인 대전<small>테스트용</small></button>
+        <button id="btn-online" class="primary">3. 친구와 온라인 대전<small>방 코드나 링크를 보내서 각자 기기로 대결</small></button>
+        <button id="leave" class="small" hidden>온라인 대전 나가기</button>
         <div class="row">
           <button id="show-moves" class="small">기술표 (T)</button>
           <button id="sound" class="small">소리 끄기 (M)</button>
@@ -61,6 +73,25 @@
         <h2>기술표</h2>
         <div id="move-list"></div>
         <button id="close-moves" class="small">돌아가기 (Esc)</button>
+      </div>
+    </div>
+    <div id="online" hidden>
+      <div class="panel">
+        <h2>친구와 온라인 대전</h2>
+        <div id="online-choose">
+          <button id="btn-create" class="primary">방 만들기<small>코드를 받아 친구에게 보내기</small></button>
+          <div class="join">
+            <input id="join-code" maxlength="5" placeholder="코드 5글자" autocomplete="off" spellcheck="false" />
+            <button id="btn-join" class="small">참가하기</button>
+          </div>
+        </div>
+        <div id="online-code-box" hidden>
+          <div class="label">방 코드</div>
+          <div id="online-code">·····</div>
+          <button id="btn-copy" class="small">초대 링크 복사</button>
+        </div>
+        <p id="online-status"></p>
+        <button id="btn-online-back" class="small">돌아가기 (Esc)</button>
       </div>
     </div>
     <div id="hint"></div>
