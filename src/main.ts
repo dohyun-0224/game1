@@ -1,6 +1,7 @@
 import { Sound } from './audio';
 import { Keyboard, LOCAL_P2_KEYS, MAIN_KEYS } from './input';
 import { hostRoom, joinRoom, normalizeCode, CODE_LEN, type Connection } from './net/peer';
+import { hostRoomRelay, joinRoomRelay, relayUrl } from './net/relay';
 import { RollbackSession, type NetMsg } from './net/rollback';
 import { Renderer } from './render';
 import { ATTACKS, type Stance } from './sim/attacks';
@@ -168,7 +169,7 @@ function createRoom(): void {
   onCodeBox.hidden = false;
   onCode.textContent = '·····';
   setStatus('방을 만드는 중…');
-  const h = hostRoom(
+  const h = (relayUrl() ? hostRoomRelay : hostRoom)(
     (code) => {
       onCode.textContent = code;
       setStatus('친구에게 코드나 링크를 보내고 기다려 주세요.');
@@ -189,7 +190,7 @@ function joinByCode(raw: string): void {
     return;
   }
   sound.menuTick();
-  const j = joinRoom(code, (text) => setStatus(text));
+  const j = (relayUrl() ? joinRoomRelay : joinRoom)(code, (text) => setStatus(text));
   cancelPending = j.cancel;
   j.conn.then(
     (c) => beginOnline(c, 1),
