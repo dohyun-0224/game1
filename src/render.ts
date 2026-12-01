@@ -1,5 +1,7 @@
 import { attackTotal } from './sim/attacks';
-import { EFFECT_LIFE, FX, MAX_HP, ROUNDS_TO_WIN, STAGE_W, WALL_L, WALL_R } from './sim/constants';
+import {
+  EFFECT_LIFE, FX, IN_LEFT, IN_RIGHT, MAX_HP, ROUND_END_FRAMES, ROUNDS_TO_WIN, STAGE_W, WALL_L, WALL_R,
+} from './sim/constants';
 import { currentAttack, hitbox, hurtbox, matchWinner, type Effect, type Game, type Player } from './sim/sim';
 
 export const VIEW_W = 960;
@@ -46,7 +48,28 @@ function jumpPose(): Pose {
   };
 }
 
+function holdingBack(p: Player): boolean {
+  const dx = (p.input & IN_RIGHT ? 1 : 0) - (p.input & IN_LEFT ? 1 : 0);
+  return dx === -p.facing;
+}
+
+/** 팔을 앞으로 모아 막는 자세 */
+function guardArms(pose: Pose): Pose {
+  const [sx, sy] = pose.shoulder;
+  pose.frontElbow = [sx + 20, sy - 6];
+  pose.frontHand = [sx + 22, sy + 14];
+  pose.backElbow = [sx + 16, sy - 20];
+  pose.backHand = [sx + 24, sy - 2];
+  return pose;
+}
+
 function poseFor(p: Player, t: number): Pose {
+  const pose = basePose(p, t);
+  if ((p.state === 'idle' || p.state === 'walk' || p.state === 'crouch') && holdingBack(p)) guardArms(pose);
+  return pose;
+}
+
+function basePose(p: Player, t: number): Pose {
   switch (p.state) {
     case 'walk': {
       const s = Math.sin(p.stateFrame * 0.28);
@@ -75,12 +98,7 @@ function poseFor(p: Player, t: number): Pose {
       return pose;
     }
     case 'blockstun': {
-      const pose = p.crouching ? crouchPose() : standPose(0);
-      const [sx, sy] = pose.shoulder;
-      pose.frontElbow = [sx + 20, sy - 6];
-      pose.frontHand = [sx + 22, sy + 14];
-      pose.backElbow = [sx + 16, sy - 20];
-      pose.backHand = [sx + 24, sy - 2];
+      const pose = guardArms(p.crouching ? crouchPose() : standPose(0));
       pose.head = [pose.head[0] - 3, pose.head[1] - 2];
       return pose;
     }
@@ -115,7 +133,7 @@ function attackPose(p: Player): Pose {
   else ext = 1 - (f - a.startup - a.active) / a.recovery;
   ext = Math.max(0, Math.min(1, ext));
 
-  const pose = p.atkStance === 'crouch' ? crouchPose() : p.atkStance === 'air' ? jumpPose() : standPose(0);
+  const pose = p.atkStance === 'crouch' || a.level === 'low' ? crouchPose() : p.atkStance === 'air' || p.atkStance === 'airDown' ? jumpPose() : standPose(0);
   const target: Pt = [a.box.x1 - 4, (a.box.y0 + a.box.y1) / 2];
   const lean = ext * (a.limb === 'hand' ? 10 : -6);
   pose.head = [pose.head[0] + lean, pose.head[1]];
@@ -134,13 +152,25 @@ function attackPose(p: Player): Pose {
   return pose;
 }
 
+interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; size: number; color: string }
+interface TrailPt { x: number; y: number; age: number }
+
 interface HudState { shownHp: [number, number]; lagHp: [number, number]; lagTimer: [number, number] }
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private hud: HudState = { shownHp: [MAX_HP, MAX_HP], lagHp: [MAX_HP, MAX_HP], lagTimer: [0, 0] };
   private t = 0;
+  private particles: Particle[] = [];
+  private trails: TrailPt[][] = [[], []];
+  private prevY = [0, 0];
   showBoxes = false;
+  /** 온라인 대전에서 내 캐릭터 번호 */
+  youIndex: 0 | 1 | null = null;
+  /** 오른쪽 아래에 보여줄 연결 정보 */
+  netInfo = '';
+  /** 화면 가운데에 크게 보여줄 알림 (연결 끊김 등) */
+  notice = '';
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -158,6 +188,40 @@ export class Renderer {
     this.ctx.setTransform(this.canvas.width / VIEW_W, 0, 0, this.canvas.height / VIEW_H, 0, 0);
   }
 
+  /** 게임 한 프레임마다 호출: 먼지 같은 화면 전용 입자를 만든다. */
+  onStep(g: Game): void {
+    g.players.forEach((p, i) => {
+      const x = p.x / FX;
+      if (this.prevY[i] > 0 && p.y === 0) this.dust(x, p.state === 'ko' ? 14 : 7, p.state === 'ko' ? 2.4 : 1.4);
+      this.prevY[i] = p.y;
+      const sliding = (p.state === 'hitstun' || p.state === 'blockstun' || p.state === 'ko') && p.y === 0;
+      if (sliding && Math.abs(p.vx) > 250 && g.frame % 2 === 0) this.dust(x - Math.sign(p.vx) * 18, 2, 0.8);
+    });
+    for (const q of this.particles) {
+      q.x += q.vx;
+      q.y += q.vy;
+      q.vy += 0.06;
+      q.vx *= 0.92;
+      q.life++;
+    }
+    this.particles = this.particles.filter((q) => q.life < q.max);
+    for (const tr of this.trails) {
+      for (const pt of tr) pt.age++;
+      while (tr.length && tr[0].age > 6) tr.shift();
+    }
+  }
+
+  private dust(x: number, n: number, power: number): void {
+    for (let k = 0; k < n; k++) {
+      const dir = k % 2 === 0 ? 1 : -1;
+      this.particles.push({
+        x: x + dir * Math.random() * 14, y: GROUND - 2,
+        vx: dir * (0.6 + Math.random() * 1.6) * power, vy: -(0.3 + Math.random() * 0.9) * power,
+        life: 0, max: 18 + Math.random() * 14, size: 2 + Math.random() * 3 * power, color: '255,255,255',
+      });
+    }
+  }
+
   draw(g: Game): void {
     this.t++;
     const c = this.ctx;
@@ -169,11 +233,95 @@ export class Renderer {
     // 앞으로 공격 중인 캐릭터를 위에 그린다.
     const order = g.players[1].state === 'attack' ? [0, 1] : [1, 0];
     for (const i of order) this.drawShadow(g.players[i]);
+    this.drawParticles();
+    for (const i of order) this.drawTrail(i);
     for (const i of order) this.drawPlayer(g.players[i], i);
     for (const e of g.effects) this.drawEffect(e, g.frame);
     if (this.showBoxes) this.drawBoxes(g);
     this.drawHud(g);
     this.drawBanner(g);
+    this.drawFade(g);
+    this.drawNet(g);
+  }
+
+  private drawNet(g: Game): void {
+    const c = this.ctx;
+    if (this.youIndex !== null) {
+      const p = g.players[this.youIndex];
+      const x = p.x / FX;
+      const y = GROUND - p.y / FX - (p.crouching ? 125 : 178);
+      c.save();
+      c.fillStyle = PLAYER_COLORS[this.youIndex];
+      c.font = 'bold 13px system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.fillText('나', x, y);
+      c.beginPath();
+      c.moveTo(x - 5, y + 4);
+      c.lineTo(x + 5, y + 4);
+      c.lineTo(x, y + 10);
+      c.fill();
+      c.restore();
+    }
+    if (this.netInfo) {
+      c.fillStyle = 'rgba(255,255,255,0.45)';
+      c.font = '12px ui-monospace, monospace';
+      c.textAlign = 'right';
+      c.fillText(this.netInfo, VIEW_W - 12, VIEW_H - 10);
+      c.textAlign = 'left';
+    }
+    if (this.notice) {
+      c.fillStyle = 'rgba(0,0,0,0.7)';
+      c.fillRect(0, VIEW_H / 2 - 50, VIEW_W, 100);
+      c.fillStyle = '#fff';
+      c.font = 'bold 26px system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.fillText(this.notice, VIEW_W / 2, VIEW_H / 2 + 9);
+      c.textAlign = 'left';
+    }
+  }
+
+  private drawFade(g: Game): void {
+    let a = 0;
+    if (g.phase === 'roundEnd') a = (g.phaseFrame - (ROUND_END_FRAMES - 24)) / 24;
+    else if (g.phase === 'intro' && g.round > 1) a = 1 - g.phaseFrame / 24;
+    a = Math.max(0, Math.min(1, a));
+    if (a <= 0) return;
+    this.ctx.fillStyle = `rgba(0,0,0,${a})`;
+    this.ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  }
+
+  private drawParticles(): void {
+    const c = this.ctx;
+    for (const q of this.particles) {
+      c.fillStyle = `rgba(${q.color},${0.35 * (1 - q.life / q.max)})`;
+      c.beginPath();
+      c.arc(q.x, q.y, q.size, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+
+  /** 휘두른 팔다리 끝이 지나간 자리 */
+  private drawTrail(i: number): void {
+    const tr = this.trails[i];
+    if (tr.length < 2) return;
+    const c = this.ctx;
+    c.save();
+    c.lineCap = 'round';
+    c.strokeStyle = PLAYER_COLORS[i];
+    c.shadowColor = PLAYER_COLORS[i];
+    c.shadowBlur = 16;
+    for (let k = 1; k < tr.length; k++) {
+      const a = tr[k - 1];
+      const b = tr[k];
+      const life = 1 - b.age / 7;
+      c.globalAlpha = 0.45 * life;
+      c.lineWidth = 3 + 9 * life;
+      c.beginPath();
+      c.moveTo(a.x, a.y);
+      c.lineTo(b.x, b.y);
+      c.stroke();
+    }
+    c.restore();
   }
 
   private drawStage(): void {
@@ -253,6 +401,12 @@ export class Renderer {
     // 공격이 닿는 순간 주먹/발 끝을 밝게
     if (p.state === 'attack') {
       const a = currentAttack(p);
+      if (p.stateFrame >= a.startup - 2 && p.stateFrame < a.startup + a.active) {
+        const tip = P(a.limb === 'hand' ? pose.frontHand : pose.frontFoot);
+        const tr = this.trails[i];
+        const last = tr[tr.length - 1];
+        if (!last || last.x !== tip[0] || last.y !== tip[1]) tr.push({ x: tip[0], y: tip[1], age: 0 });
+      }
       if (p.stateFrame >= a.startup && p.stateFrame < a.startup + a.active) {
         const tip = P(a.limb === 'hand' ? pose.frontHand : pose.frontFoot);
         c.fillStyle = '#fff';

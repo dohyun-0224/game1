@@ -38,6 +38,8 @@ export interface Player {
   /** 버튼별 선입력 남은 프레임 */
   buffer: [number, number, number, number];
   combo: number;
+  /** 공중에서 연속으로 맞은 횟수 (무한 띄우기 방지) */
+  juggle: number;
 }
 
 export type Phase = 'intro' | 'fight' | 'roundEnd' | 'matchEnd';
@@ -71,7 +73,7 @@ function newPlayer(i: 0 | 1): Player {
     x: START_X[i], y: 0, vx: 0, vy: 0, facing: i === 0 ? 1 : -1, hp: MAX_HP,
     state: 'idle', stateFrame: 0, atkStance: 'stand', atkButton: 0, atkHit: false,
     airAttackUsed: false, crouching: false, stunLeft: 0, input: 0, prevInput: 0,
-    buffer: [0, 0, 0, 0], combo: 0,
+    buffer: [0, 0, 0, 0], combo: 0, juggle: 0,
   };
 }
 
@@ -135,9 +137,19 @@ function startAttack(p: Player, stance: Stance, b: Button): void {
   p.atkButton = b;
   p.atkHit = false;
   p.crouching = stance === 'crouch';
-  if (stance === 'air') p.airAttackUsed = true;
+  if (isAir(stance)) p.airAttackUsed = true;
   else p.vx = 0;
 }
+
+/** 누르고 있는 방향에 따라 어떤 지상 기술이 나갈지 정한다. */
+function groundStance(p: Player, dx: number, down: boolean): Stance {
+  if (down) return 'crouch';
+  if (dx === p.facing) return 'fwd';
+  if (dx === -p.facing) return 'back';
+  return 'stand';
+}
+
+export const isAir = (s: Stance) => s === 'air' || s === 'airDown';
 
 const isGrounded = (p: Player) => p.y === 0 && p.vy === 0;
 
@@ -150,8 +162,8 @@ function control(p: Player, canAct: boolean): void {
     p.stateFrame++;
     const a = currentAttack(p);
     // 맞혔다면 더 강한 공격으로 끊고 이어갈 수 있다 (지상 공격만).
-    if (canAct && p.atkHit && p.atkStance !== 'air' && p.stateFrame >= a.startup) {
-      const stance: Stance = down ? 'crouch' : 'stand';
+    if (canAct && p.atkHit && !isAir(p.atkStance) && p.stateFrame >= a.startup) {
+      const stance = groundStance(p, dx, down);
       const b = takeButton(p, stance, a.rank);
       if (b !== -1) {
         startAttack(p, stance, b);
@@ -159,13 +171,20 @@ function control(p: Player, canAct: boolean): void {
       }
     }
     if (p.stateFrame >= attackTotal(a)) {
-      if (p.atkStance === 'air') setState(p, 'jump');
+      if (isAir(p.atkStance)) setState(p, 'jump');
       else {
         setState(p, 'idle');
         p.crouching = false;
       }
-    } else if (p.atkStance !== 'air') {
-      p.vx = Math.trunc((p.vx * 4) / 5);
+    } else if (isAir(p.atkStance)) {
+      // 급강하 기술: 판정이 나오는 순간 내리꽂는다
+      if (a.drop && p.stateFrame === a.startup) {
+        p.vy = -a.drop;
+        p.vx = p.facing * (a.move ?? 0);
+      }
+    } else {
+      if (a.move && p.stateFrame < a.startup + a.active && !p.atkHit) p.vx = p.facing * a.move;
+      else p.vx = Math.trunc((p.vx * 4) / 5);
     }
     if (p.state === 'attack') return;
   }
@@ -177,6 +196,7 @@ function control(p: Player, canAct: boolean): void {
     if (p.stunLeft > 0 || !isGrounded(p)) return;
     setState(p, 'idle');
     p.combo = 0;
+    p.juggle = 0;
   }
 
   if (p.state === 'ko') {
@@ -188,8 +208,9 @@ function control(p: Player, canAct: boolean): void {
   if (p.state === 'jump') {
     p.stateFrame++;
     if (canAct && !p.airAttackUsed) {
-      const b = takeButton(p, 'air');
-      if (b !== -1) startAttack(p, 'air', b);
+      const stance: Stance = down ? 'airDown' : 'air';
+      const b = takeButton(p, stance);
+      if (b !== -1) startAttack(p, stance, b);
     }
     return;
   }
@@ -201,7 +222,7 @@ function control(p: Player, canAct: boolean): void {
     p.crouching = false;
     return;
   }
-  const stance: Stance = down ? 'crouch' : 'stand';
+  const stance = groundStance(p, dx, down);
   const b = takeButton(p, stance);
   if (b !== -1) {
     startAttack(p, stance, b);
@@ -243,7 +264,7 @@ function physics(p: Player): void {
       p.y = 0;
       p.vy = 0;
       // 착지
-      if (p.state === 'jump' || (p.state === 'attack' && p.atkStance === 'air')) {
+      if (p.state === 'jump' || (p.state === 'attack' && isAir(p.atkStance))) {
         setState(p, 'idle');
         p.vx = 0;
       }
@@ -323,6 +344,8 @@ function resolveHits(g: Game): void {
     const a = g.players[ai];
     const d = g.players[1 - ai];
     if (a.atkHit || d.state === 'ko') continue;
+    // 공중에서 3번 넘게 맞으면 더는 맞지 않는다
+    if (d.juggle >= 3 && d.state === 'hitstun' && !isGrounded(d)) continue;
     const hb = hitbox(a);
     if (!hb) continue;
     const hu = hurtbox(d);
@@ -362,7 +385,13 @@ function resolveHits(g: Game): void {
     d.combo++;
     d.vx = dir * atk.push;
     if (atWall && isGrounded(a)) a.vx = -dir * Math.trunc(atk.push / 2);
-    if (!isGrounded(d)) d.vy = Math.max(d.vy, AIR_HIT_POP);
+    if (!isGrounded(d)) {
+      d.juggle++;
+      d.vy = Math.max(d.vy, AIR_HIT_POP);
+    } else if (atk.launch) {
+      d.juggle = 1;
+      d.vy = atk.launch;
+    }
     if (d.hp === 0) {
       setState(d, 'ko');
       d.vy = Math.max(d.vy, AIR_HIT_POP + 300);
