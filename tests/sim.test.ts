@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FX, IN_DOWN, IN_K2, IN_LEFT, IN_P1, IN_RIGHT, INTRO_FRAMES, MAX_HP } from '../src/sim/constants';
+import { FX, IN_DOWN, IN_UP, IN_K1, IN_K2, IN_P2, IN_LEFT, IN_P1, IN_RIGHT, INTRO_FRAMES, MAX_HP } from '../src/sim/constants';
 import { createGame, hashGame, step, type Game } from '../src/sim/sim';
 
 function run(g: Game, frames: number, inputs: [number, number] = [0, 0]): void {
@@ -92,5 +92,60 @@ describe('sim', () => {
     const g = closeFight();
     run(g, 120, [IN_RIGHT, IN_LEFT]);
     expect(Math.abs(g.players[1].x - g.players[0].x)).toBeGreaterThanOrEqual(52 * FX);
+  });
+
+  it('앞+손2 내려치기는 앉아서 막을 수 없다', () => {
+    const g = closeFight();
+    tap(g, IN_P2 | IN_RIGHT, 0, 22, [0, IN_RIGHT | IN_DOWN]);
+    expect(g.players[0].state).toBe('attack');
+    expect(g.players[0].atkStance).toBe('fwd');
+    expect(g.players[1].hp).toBeLessThan(MAX_HP);
+  });
+
+  it('앞+손2 내려치기는 서서 막을 수 있다', () => {
+    const g = closeFight();
+    tap(g, IN_P2 | IN_RIGHT, 0, 22, [0, IN_RIGHT]);
+    expect(g.players[1].hp).toBe(MAX_HP);
+  });
+
+  it('앞+발1 슬라이딩은 앞으로 미끄러져 나간다', () => {
+    const g = createGame();
+    run(g, INTRO_FRAMES + 1);
+    const x0 = g.players[0].x;
+    tap(g, IN_K1 | IN_RIGHT, 0, 16);
+    expect(g.players[0].atkStance).toBe('fwd');
+    expect(g.players[0].x - x0).toBeGreaterThan(60 * FX);
+  });
+
+  it('뒤+발2 띄워차기에 맞으면 상대가 뜬다', () => {
+    const g = closeFight();
+    tap(g, IN_K2 | IN_LEFT, 0, 32);
+    expect(g.players[0].atkStance).toBe('back');
+    expect(g.players[1].hp).toBeLessThan(MAX_HP);
+    expect(g.players[1].y).toBeGreaterThan(0);
+  });
+
+  it('공중에서 ↓+발1은 급강하한다', () => {
+    const g = createGame();
+    run(g, INTRO_FRAMES + 1);
+    step(g, [IN_UP, 0]);
+    run(g, 8);
+    tap(g, IN_K1 | IN_DOWN, 0, 9);
+    const p = g.players[0];
+    expect(p.atkStance).toBe('airDown');
+    expect(p.vy).toBeLessThan(-1000);
+  });
+
+  it('공중 연속 히트는 제한된다', () => {
+    const g = closeFight();
+    const d = g.players[1];
+    d.y = 100 * FX;
+    d.vy = 0;
+    d.state = 'hitstun';
+    d.stunLeft = 30;
+    d.juggle = 3;
+    g.players[0].y = 60 * FX;
+    tap(g, IN_P1, 0, 5);
+    expect(d.hp).toBe(MAX_HP);
   });
 });
